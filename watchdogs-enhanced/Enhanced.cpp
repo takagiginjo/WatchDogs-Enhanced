@@ -107,7 +107,7 @@ bool same_resource(ID3D11Resource* a,ID3D11Resource* b){if(a==b)return a!=nullpt
 bool reject(State& s,uint32_t h,unsigned reason,const char* label){++s.skips;if(++s.rejected[reason]==1){char msg[256];sprintf_s(msg,"[Disrupt Enhanced] Rejected PS=%08X: %s",h,label);log(msg);}return false;}
 bool sizeeq(const D3D11_TEXTURE2D_DESC& a,const D3D11_TEXTURE2D_DESC& b){return a.Width==b.Width&&a.Height==b.Height;}
 bool cbsize(ID3D11Buffer* b,UINT n){if(!b)return false;D3D11_BUFFER_DESC d{};b->GetDesc(&d);return d.ByteWidth>=n;}
-bool prepareImpl(State& s,ID3D11Device* d,UINT h){
+bool prepare(State& s,ID3D11Device* d,UINT h){
  if(!s.settings){D3D11_BUFFER_DESC bd{};bd.ByteWidth=48;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;if(FAILED(d->CreateBuffer(&bd,nullptr,s.settings.GetAddressOf())))return false;}
  if(!adaptive&&h==MOTION)return s.classic.Get()||SUCCEEDED(d->CreatePixelShader(g_ClassicMotion,sizeof(g_ClassicMotion),nullptr,s.classic.GetAddressOf()));
  if(!adaptive&&h==WC_MOTION)return s.classicWC.Get()||SUCCEEDED(d->CreatePixelShader(g_ClassicWindyMotion,sizeof(g_ClassicWindyMotion),nullptr,s.classicWC.GetAddressOf()));
@@ -174,7 +174,7 @@ bool process(ra::command_list* cl,UINT count,UINT instances,UINT first,INT base,
   ComPtr<ID3D11BlendState> blend;FLOAT bf[4]{};UINT sm=0;ctx->OMGetBlendState(blend.GetAddressOf(),bf,&sm);
   if(blend){D3D11_BLEND_DESC bd{};blend->GetDesc(&bd);if(bd.RenderTarget[0].BlendEnable||bd.RenderTarget[0].RenderTargetWriteMask!=D3D11_COLOR_WRITE_ENABLE_ALL)return false;}
   if(sm!=0xffffffffu)return false;
-  if(!prepareImpl(s,dev.Get(),raw_hash)){++prepFailures;return false;} if(!allocate(s,dev.Get(),d1.Width,d1.Height,rv.Format))return false;
+  if(!prepare(s,dev.Get(),raw_hash)){++prepFailures;return false;} if(!allocate(s,dev.Get(),d1.Width,d1.Height,rv.Format))return false;
  }else if(h==COMPOSITE){
   // Captures show both RGBA16F (format 10) and BGRA8 typeless (90) outputs.
   if(!sizeeq(td,d1)||d0.Width*2!=d1.Width||d0.Height*2!=d1.Height||!bgra(d0.Format)||!bgra(d1.Format)||!cbsize(b0.Get(),688)||
@@ -187,7 +187,7 @@ bool process(ra::command_list* cl,UINT count,UINT instances,UINT first,INT base,
  }else{
   if(!view(sr[2].Get(),r2,d2)||!sizeeq(td,d1)||!sizeeq(td,d2)||d0.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT||d2.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT||td.Format!=DXGI_FORMAT_B8G8R8A8_TYPELESS||!cbsize(b0.Get(),wc?288:240)||!sr[3]||!sr[4]){++s.skips;return false;}
   D3D11_SHADER_RESOURCE_VIEW_DESC lut{};sr[3]->GetDesc(&lut);if(lut.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE3D)return false;
-  if(!prepareImpl(s,dev.Get(),raw_hash)){++prepFailures;return false;}
+  if(!prepare(s,dev.Get(),raw_hash)){++prepFailures;return false;}
  }
  const float params[12]={h==BLOOM?lensRadius:shutter/100,cap*float(h==MOTION?d1.Height:td.Height)/1080,(h!=MOTION||!adaptive||legacy_guards)?mask/100:0.f,float(mb_quality),
      grade?gradeStrength/100:0,saturation/100,contrast/100,temp/100,bloomIntensity/100,bloomSpread/100,bloomSoftness/100,caStrength/100};
@@ -237,7 +237,7 @@ void overlay(reshade::api::effect_runtime*){
  changed|=ImGui::SliderFloat("Peripheral defocus",&lensRadius,0,4,"%.2f");
  ImGui::Text("Preparation failures: %u",prepFailures);
  if(adaptive) changed|=ImGui::Checkbox("Legacy native mask rejection",&legacy_guards);
- ImGui::TextUnformatted("Off bypasses native mask; adaptive velocity weighting remains.");
+ if(adaptive) ImGui::TextUnformatted("Off bypasses native mask; adaptive velocity weighting remains.");
  changed|=ImGui::SliderFloat("Shutter speed",&shutter,0,100,"%.0f%%");
  changed|=ImGui::SliderInt("Motion Blur Quality",&mb_quality,0,1,mb_quality?"Quality (16 samples)":"Performance (8 samples)");
  changed|=ImGui::SliderFloat("Maximum travel (1080p px)",&cap,8,192,"%.0f");
