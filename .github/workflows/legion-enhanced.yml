@@ -8,13 +8,22 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Verify player mask shader
+        shell: pwsh
+        run: |
+          $src=Get-Content legion-enhanced/lab.cpp -Raw
+          $code=[regex]::Match($src,'(?s)R"HLSL\((.*?)\)HLSL"').Groups[1].Value
+          Set-Content check.hlsl $code -Encoding ascii
+          $fxc=Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          & $fxc.FullName /T ps_5_0 /E PS /O3 /Fo test.bin check.hlsl
+          if ($LASTEXITCODE) {throw 'FXC failed'}
       - run: git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git legion-enhanced/deps/reshade
       - run: git -C legion-enhanced/deps/reshade submodule update --init --depth 1 deps/imgui
       - run: cmake -S legion-enhanced -B build-lab -A x64
       - run: cmake --build build-lab --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: WDLegion-Enhanced-VMB2-experimental
+          name: WDLegion-Enhanced-Player-Lens
           path: |
             build-lab/Release/*.addon64
             legion-enhanced/README.md
