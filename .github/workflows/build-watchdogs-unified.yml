@@ -1,0 +1,68 @@
+name: Build Watch Dogs Enhanced Unified
+on:
+  push:
+    branches: [experiment/wd1-unified-124]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch SDK dependencies
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git rs
+          if ($LASTEXITCODE -ne 0) { throw 'ReShade checkout failed' }
+          git -C rs submodule update --init --depth 1 deps/imgui
+          if ($LASTEXITCODE -ne 0) { throw 'ImGui checkout failed' }
+          git clone --depth 1 https://github.com/NVIDIA/DLSS.git ngx
+          if ($LASTEXITCODE -ne 0) { throw 'NGX checkout failed' }
+      - name: Compile runtime HLSL with FXC
+        shell: pwsh
+        run: |
+          $fxc=(Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          if (!$fxc) { throw 'FXC not found' }
+          New-Item -ItemType Directory -Force shader-check | Out-Null
+          foreach ($file in @('watchdogs/src/wddlss.cpp','watchdogs/src/unified_effects.h')) {
+            $source=Get-Content $file -Raw
+            foreach ($m in [regex]::Matches($source,'const char (\w+Source)\[\] = R"\(([\s\S]*?)\)";')) {
+              $name=$m.Groups[1].Value
+              $path="shader-check/$name.hlsl"
+              Set-Content -Encoding ascii $path $m.Groups[2].Value
+              if ($name -eq 'kUiDepthSource') {
+                & $fxc /nologo /T vs_5_0 /E vs /Fo shader-check/vs.cso $path
+                if ($LASTEXITCODE -ne 0) { throw "$name vertex shader failed" }
+                & $fxc /nologo /T ps_5_0 /E ps /Fo shader-check/ps.cso $path
+              } else {
+                & $fxc /nologo /T cs_5_0 /E main /Fo "shader-check/$name.cso" $path
+              }
+              if ($LASTEXITCODE -ne 0) { throw "$name shader failed" }
+            }
+          }
+          if (!(Test-Path shader-check/kUnifiedEffectsSource.cso)) { throw 'Unified shader was not checked' }
+      - name: Compile addon
+        shell: pwsh
+        run: |
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $rs=(Resolve-Path rs/include).Path
+          $imgui=(Resolve-Path rs/deps/imgui).Path
+          $ngx=(Resolve-Path ngx/include).Path
+          $nglib=(Resolve-Path ngx/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib).Path
+          & cmd.exe /d /c ('call "'+$vcvars+'" && rc /nologo /fo version.res watchdogs/src/version.rc && cl /nologo /LD /EHsc /O2 /MD /W3 /std:c++20 /D_CRT_SECURE_NO_WARNINGS /I"'+$rs+'" /I"'+$imgui+'" /I"'+$ngx+'" watchdogs/src/wddlss.cpp /link /OUT:wddlss.addon64 version.res "'+$nglib+'" user32.lib advapi32.lib d3dcompiler.lib')
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path wddlss.addon64)) { throw 'Build failed' }
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage/bin | Out-Null
+          Copy-Item wddlss.addon64 stage/bin/
+          Copy-Item LICENSE,watchdogs/UNIFIED.md stage/
+          Compress-Archive -Path stage/* -DestinationPath WatchDogs-Enhanced-Unified-0.1-EXP.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WatchDogs-Enhanced-Unified-0.1-EXP
+          path: WatchDogs-Enhanced-Unified-0.1-EXP.zip
+          if-no-files-found: error
