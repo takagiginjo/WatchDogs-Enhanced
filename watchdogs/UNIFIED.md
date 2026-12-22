@@ -1,4 +1,4 @@
-# Watch Dogs Enhanced Unified 0.1 EXP
+# Watch Dogs Enhanced Unified 0.2 EXP
 
 Based on the supplied Gabarsolon Watch Dogs DLSS 1.2.4.0 source (MIT, see LICENSE).
 This is not the unofficial 1.2.4.5 Disrupt compatibility build. Different game
@@ -20,3 +20,8 @@ in the WDUnified section. The master switch starts off. Optional effects
 shader failure leaves the original DLSS result intact; counters in the overlay
 and wddlss.log identify pre-HUD executions. Do not use this with other DLSS
 addons. Game behavior and performance require actual testing.
+
+0.2: CA now executes before vector blur and defocus, and each effect may be
+independently disabled. Defocus blur radius is 0–20 pixels at 1080p (scaled
+with output height); clear-center radius 0.05–0.95 controls screen coverage.
+The previous defaults are retained for existing configurations.

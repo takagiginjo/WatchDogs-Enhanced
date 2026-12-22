@@ -60,9 +60,9 @@ jobs:
           New-Item -ItemType Directory -Force stage/bin | Out-Null
           Copy-Item wddlss.addon64 stage/bin/
           Copy-Item LICENSE,watchdogs/UNIFIED.md stage/
-          Compress-Archive -Path stage/* -DestinationPath WatchDogs-Enhanced-Unified-0.1-EXP.zip
+          Compress-Archive -Path stage/* -DestinationPath WatchDogs-Enhanced-Unified-0.2-EXP.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: WatchDogs-Enhanced-Unified-0.1-EXP
-          path: WatchDogs-Enhanced-Unified-0.1-EXP.zip
+          name: WatchDogs-Enhanced-Unified-0.2-EXP
+          path: WatchDogs-Enhanced-Unified-0.2-EXP.zip
           if-no-files-found: error

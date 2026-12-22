@@ -147,7 +147,7 @@ ID3D11ComputeShader *g_unified_shader = nullptr;
 ID3D11Buffer *g_unified_constants = nullptr;
 bool g_unified_enabled = false, g_unified_attempted = false, g_unified_quality = false;
 float g_unified_motion = .55f, g_unified_radius = 18.f;
-float g_unified_defocus = .45f, g_unified_defocus_radius = 5.f, g_unified_ca = .35f, g_unified_bloom = .08f;
+float g_unified_defocus = .45f, g_unified_defocus_radius = 5.f, g_unified_defocus_start = .23f, g_unified_ca = .35f, g_unified_bloom = .08f;
 float g_unified_exposure = 0.f, g_unified_contrast = 1.f, g_unified_saturation = 1.f;
 uint64_t g_unified_frames = 0;
 Texture g_low_color, g_high_color; // upscaling: DLSS input and sharpened output, 8 bit
@@ -1151,16 +1151,17 @@ void unified_finish(ID3D11DeviceContext *context)
         }
     }
     const bool motion = g_unified_motion > 0 && g_unified_radius > 0;
-    const bool lens = g_unified_defocus > 0 || g_unified_ca > 0 || g_unified_bloom > 0 ||
+    const bool ca = g_unified_ca > 0;
+    const bool lens = (g_unified_defocus > 0 && g_unified_defocus_radius > 0) || g_unified_bloom > 0 ||
         g_unified_exposure != 0 || g_unified_contrast != 1 || g_unified_saturation != 1;
-    if (!motion && !lens) return;
-    for (int pass = 0; pass < 2; ++pass)
+    if (!motion && !lens && !ca) return;
+    for (int pass = 0; pass < 3; ++pass)
     {
-        if ((pass == 0 && !motion) || (pass == 1 && !lens)) continue;
+        if ((pass == 0 && !ca) || (pass == 1 && !motion) || (pass == 2 && !lens)) continue;
         const float values[12] = {
             g_unified_motion, g_unified_radius, g_unified_quality ? 16.f : 8.f, static_cast<float>(pass),
             g_unified_defocus, g_unified_defocus_radius, g_unified_ca, g_unified_bloom,
-            g_unified_exposure, g_unified_contrast, g_unified_saturation, 0.f };
+            g_unified_exposure, g_unified_contrast, g_unified_saturation, g_unified_defocus_start };
         ID3D11ShaderResourceView *inputs[] = {g_high_color.srv, g_motion.srv, g_depth.srv};
         context->ClearState();
         context->UpdateSubresource(g_unified_constants, 0, nullptr, values, 0, 0);
@@ -1174,8 +1175,8 @@ void unified_finish(ID3D11DeviceContext *context)
         context->CopyResource(g_high_color.resource, g_unified_scratch.resource);
     }
     if (++g_unified_frames == 1 || g_unified_frames % 300 == 0)
-        log_line("Unified FX pre-HUD frames=%llu size=%ux%u motion=%d lens=%d taps=%d",
-            g_unified_frames, g_out_width, g_out_height, motion, lens, g_unified_quality?16:8);
+        log_line("Unified FX pre-HUD frames=%llu size=%ux%u CA=%d motion=%d lens=%d taps=%d defocus_radius=%.2f start=%.2f",
+            g_unified_frames, g_out_width, g_out_height, ca, motion, lens, g_unified_quality?16:8, g_unified_defocus_radius, g_unified_defocus_start);
 }
 
 // DLSS from the game's finished low resolution frame into the full size target.
@@ -2528,6 +2529,7 @@ void save_settings()
     reshade::set_config_value(nullptr, "WDUnified", "MotionRadius", g_unified_radius);
     reshade::set_config_value(nullptr, "WDUnified", "Defocus", g_unified_defocus);
     reshade::set_config_value(nullptr, "WDUnified", "DefocusRadius", g_unified_defocus_radius);
+    reshade::set_config_value(nullptr, "WDUnified", "DefocusStart", g_unified_defocus_start);
     reshade::set_config_value(nullptr, "WDUnified", "CA", g_unified_ca);
     reshade::set_config_value(nullptr, "WDUnified", "Bloom", g_unified_bloom);
     reshade::set_config_value(nullptr, "WDUnified", "Exposure", g_unified_exposure);
@@ -2764,13 +2766,15 @@ void draw_settings(effect_runtime *)
 	if (ImGui::SliderFloat("Sharpness", &g_sharpness, 0.0f, 1.0f, "%.2f"))
 		save_settings();
 	ImGui::Separator();
-    ImGui::TextUnformatted("Enhanced Unified 0.1 EXP (SDR)");
+    ImGui::TextUnformatted("Enhanced Unified 0.2 EXP (SDR)");
     if (ImGui::Checkbox("Enable pre-HUD effects", &g_unified_enabled)) save_settings();
     if (ImGui::Checkbox("Quality motion blur (16 vs 8 taps)", &g_unified_quality)) save_settings();
     if (ImGui::SliderFloat("Vector blur strength", &g_unified_motion, 0.f, 1.f)) save_settings();
     if (ImGui::SliderFloat("Vector blur max pixels", &g_unified_radius, 0.f, 32.f)) save_settings();
     if (ImGui::SliderFloat("Soft defocus", &g_unified_defocus, 0.f, 1.f)) save_settings();
-    if (ImGui::SliderFloat("Defocus radius", &g_unified_defocus_radius, 1.f, 12.f)) save_settings();
+    if (ImGui::SliderFloat("Defocus blur radius (1080p pixels)", &g_unified_defocus_radius, 0.f, 20.f, "%.1f")) save_settings();
+    if (ImGui::SliderFloat("Defocus clear-center radius", &g_unified_defocus_start, .05f, .95f, "%.2f")) save_settings();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Higher keeps more of the screen in focus; lower extends the blur inward.");
     if (ImGui::SliderFloat("Chromatic aberration", &g_unified_ca, 0.f, 1.f)) save_settings();
     if (ImGui::SliderFloat("Soft bloom", &g_unified_bloom, 0.f, .5f)) save_settings();
     if (ImGui::SliderFloat("Exposure (EV)", &g_unified_exposure, -1.f, 1.f)) save_settings();
@@ -2897,6 +2901,7 @@ void load_settings()
     reshade::get_config_value(nullptr, "WDUnified", "MotionRadius", g_unified_radius);
     reshade::get_config_value(nullptr, "WDUnified", "Defocus", g_unified_defocus);
     reshade::get_config_value(nullptr, "WDUnified", "DefocusRadius", g_unified_defocus_radius);
+    reshade::get_config_value(nullptr, "WDUnified", "DefocusStart", g_unified_defocus_start);
     reshade::get_config_value(nullptr, "WDUnified", "CA", g_unified_ca);
     reshade::get_config_value(nullptr, "WDUnified", "Bloom", g_unified_bloom);
     reshade::get_config_value(nullptr, "WDUnified", "Exposure", g_unified_exposure);
@@ -2943,7 +2948,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 
 		load_settings();
 
-		log_line("Watch Dogs Enhanced Unified 0.1 EXP (WDDLSS 1.2.4 base)");
+		log_line("Watch Dogs Enhanced Unified 0.2 EXP (WDDLSS 1.2.4 base)");
 		reshade::register_overlay("Watch Dogs Enhanced Unified", draw_settings);
 		reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
 		reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);

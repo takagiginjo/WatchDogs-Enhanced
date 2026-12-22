@@ -4,7 +4,7 @@ const char kUnifiedEffectsSource[] = R"(
 cbuffer Settings : register(b0) {
     float MotionAmount, MotionRadius, Samples, PassMode;
     float Defocus, DefocusRadius, CA, Bloom;
-    float Exposure, Contrast, Saturation, Padding;
+    float Exposure, Contrast, Saturation, DefocusStart;
 };
 Texture2D<float4> Scene : register(t0);
 Texture2D<float2> Motion : register(t1);
@@ -26,7 +26,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 uv=(float2(id.xy)+.5)/float2(size);
     float4 center=Scene.Load(int3(id.xy,0));
     float3 c=center.rgb;
+    // Lens dispersion is sampled into its own scene texture BEFORE vector blur.
+    // It is then integrated by both subsequent blur filters, not added as a
+    // sharp channel delta over the softened output.
     if(PassMode<.5) {
+        float2 r=uv*2-1;
+        float scale=float(size.y)/1080.0;
+        float edgeFade=smoothstep(0,max(1,8*scale),min(min(id.x,size.x-1-id.x),min(id.y,size.y-1-id.y)));
+        float2 shift=r*dot(r,r)*CA*1.5*scale*edgeFade/float2(size);
+        c=float3(colorAt(uv+shift).r,center.g,colorAt(uv-shift).b);
+    } else if(PassMode<1.5) {
         uint2 rsize; Motion.GetDimensions(rsize.x,rsize.y);
         int2 rp=renderPixel(uv,rsize);
         float2 v=Motion.Load(int3(rp,0))*float2(size)/float2(rsize);
@@ -57,12 +66,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
     } else {
         float2 r=uv*2-1;
-        float edge=smoothstep(.23,.99,length(r));
+        float edge=smoothstep(clamp(DefocusStart,.05,.95),1.0,length(r));
         float2 px=1.0/float2(size);
         float scale=float(size.y)/1080.0;
-        float edgeFade=smoothstep(0,max(1,8*scale),min(min(id.x,size.x-1-id.x),min(id.y,size.y-1-id.y)));
-        if(Defocus>0 && edge>0) {
-            float2 radius=px*(DefocusRadius*scale*edge*edgeFade);
+        if(Defocus>0 && DefocusRadius>0 && edge>0) {
+            float defocusFade=smoothstep(0,max(1,DefocusRadius*scale),min(min(id.x,size.x-1-id.x),min(id.y,size.y-1-id.y)));
+            float2 radius=px*(DefocusRadius*scale*edge*defocusFade);
             float3 blur=c*2; float total=2;
             [unroll] for(int i=0;i<12;++i) {
                 float a=float(i)*.5235987756;
@@ -72,10 +81,6 @@ void main(uint3 id : SV_DispatchThreadID) {
                 total+=1.5;
             }
             c=lerp(c,blur/total,saturate(Defocus*edge));
-        }
-        if(CA>0) {
-            float2 shift=r*dot(r,r)*CA*1.5*scale*edgeFade*px;
-            c+=float3(colorAt(uv+shift).r-center.r,0,colorAt(uv-shift).b-center.b);
         }
         if(Bloom>0) {
             float3 glow=0;
