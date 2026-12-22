@@ -73,7 +73,7 @@ struct GraphicsSettings{
  float bloom=0,threshold=.75f,radius=6,ca=0;
  float vignette=0,exposure=0,contrast=1,saturation=1;
  float temperature=0,velocity_ready=0,width=1920,height=1080;
- float hdr=0,pad0=0,pad1=0,pad2=0;
+ float hdr=0,guard=.9f,lens=0,preview=0;
 };
 static GraphicsSettings settings;
 static const char* shader_source=R"HLSL(
@@ -83,7 +83,7 @@ cbuffer Settings:register(b0){
  float bloom,threshold,radius,ca;
  float vignette,exposure,contrast,saturation;
  float temperature,velocity_ready,width,height;
- float hdr,pad0,pad1,pad2;
+ float hdr,guard,lens,preview;
 };
 Texture2D<float4> Scene:register(t0);
 Texture2D<float2> Velocity:register(t1);
@@ -100,6 +100,23 @@ float4 PS(float4 pos:SV_Position):SV_Target{
  // CA is applied inside each accepted motion sample, never added from the sharp scene afterwards.
  float2 off=radial*px*ca*2;
  float3 col=spectral(uv,off);
+ float keep=0;float2 anchor=0;float band=2;
+ if(velocity_ready>.5 && (guard>0 || preview>.5)){
+ float2 torso=float2(.42,.61);
+ anchor=motion(torso)*scale/px;
+ float2 a=motion(torso+float2(.026,.055))*scale/px;
+ float2 b=motion(torso-float2(.026,.055))*scale/px;
+ anchor=max(min(anchor,a),min(max(anchor,a),b));
+ float2 sceneV=.5*(motion(float2(.12,.55))+motion(float2(.88,.55)))*scale/px;
+ float gap=length(sceneV-anchor);
+ band=1.3+.15*gap;
+ float zone=1-smoothstep(.65,1.15,length((uv-float2(.42,.69))/float2(.31,.56)));
+ float2 localV=motion(uv)*scale/px;
+ if(all(isfinite(anchor))&&all(isfinite(localV))&&isfinite(gap))
+ keep=zone*smoothstep(.6,3.5,gap)*(1-smoothstep(band,band*2.6,length(localV-anchor)));
+ }
+ if(preview>.5)return float4(keep,keep,keep,1);
+ float shield=guard*keep;
  if(velocity_ready>.5&&(mb>.5||debug>.5)){
  float2 v=motion(uv);if(debug>.5)return float4(saturate(float3(.5+v*4,length(v)*8)),1);
  float2 delta=displacement(v,px);
@@ -110,7 +127,7 @@ float4 PS(float4 pos:SV_Position):SV_Target{
  float t=(i+.5)/float(n)-.5;
  float2 p=uv+delta*t;
  if(any(p<0)||any(p>1))continue;
- float2 sd=displacement(motion(p),px);
+ float2 tapV=motion(p);float2 sd=displacement(tapV,px);
  if(!all(isfinite(sd)))continue;
  float mismatch=length((sd-delta)/px);
  // Adaptive confidence works independently of the legacy rejection slider.
@@ -119,11 +136,20 @@ float4 PS(float4 pos:SV_Position):SV_Target{
  float legacyTolerance=max(2.0,len*.30);
  float legacy=1-smoothstep(legacyTolerance,legacyTolerance*3+1,mismatch);
  float w=adaptive*(1-.9*abs(t))*lerp(1,legacy,saturate(rejection));
+ if(guard>0 && all(isfinite(anchor))){
+ float matchV=1-smoothstep(band,band*2.6,length(tapV*scale/px-anchor));
+ float zoneTap=1-smoothstep(.65,1.15,length((p-float2(.42,.69))/float2(.31,.56)));
+ w*=1-guard*zoneTap*matchV*smoothstep(band,band*3,length((v-tapV)*scale/px));}
  sum+=spectral(p,off)*w;weight+=w;
  }
- col=sum/weight;
+ col=lerp(sum/weight,col,shield);
  }
  }
+ if(lens>0){
+ float2 rr=uv*2-1;float edge=smoothstep(.16,1.45,dot(rr,rr))*(1-shield);
+ float2 o=px*lens*height/1080.0;float2 k=float2(o.x,-o.y);
+ float3 soft=(color(uv+o)+color(uv-o)+color(uv+k)+color(uv-k))*.25;
+ col=lerp(col,soft,.78*edge);}
  if(bloom>0){
  // Soft knee on luminance/peak brightness; keep chroma and include bright source pixels.
  float3 glow=0;float cutoff=threshold*.65;float knee=max(.08,cutoff*.5);
@@ -221,6 +247,9 @@ static void overlay(effect_runtime*){std::lock_guard<std::mutex>l(mx);ImGui::Tex
  auto toggle=[](const char*name,float&v){bool b=v>.5;if(ImGui::Checkbox(name,&b))v=b?1.f:0.f;};
  toggle("Vector motion blur",settings.enabled_mb);int q=settings.samples>12?1:0;if(ImGui::Combo("Quality",&q,"Performance (8)\0Quality (16)\0"))settings.samples=q?16.f:8.f;
  ImGui::SliderFloat("Shutter speed",&settings.shutter,0,1);ImGui::SliderFloat("Vector scale",&settings.scale,0,2);ImGui::SliderFloat("Maximum pixels",&settings.maxpx,1,64);ImGui::SliderFloat("Legacy velocity rejection",&settings.rejection,0,1);toggle("Flip Y",settings.flip);toggle("Velocity debug",settings.debug);
+ ImGui::SliderFloat("Player vector protection",&settings.guard,0,1);
+ toggle("Preview player mask",settings.preview);
+ ImGui::SliderFloat("Peripheral defocus",&settings.lens,0,4);
  ImGui::Separator();ImGui::SliderFloat("Soft bloom",&settings.bloom,0,2);ImGui::SliderFloat("Bloom threshold",&settings.threshold,0,1);ImGui::SliderFloat("Bloom radius",&settings.radius,1,20);ImGui::SliderFloat("Chromatic aberration",&settings.ca,0,3);ImGui::SliderFloat("Vignette",&settings.vignette,0,1);
  ImGui::SliderFloat("Exposure",&settings.exposure,-1,1);ImGui::SliderFloat("Contrast",&settings.contrast,.5,1.5);ImGui::SliderFloat("Saturation",&settings.saturation,0,2);ImGui::SliderFloat("Temperature",&settings.temperature,-1,1);
  ImGui::TextDisabled("No external FX; no capture hooks; 1080p scene-only experiment.");
