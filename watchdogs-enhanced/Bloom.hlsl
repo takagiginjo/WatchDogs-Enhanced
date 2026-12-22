@@ -31,13 +31,22 @@ float3 bloomAt(float2 uv){
 }
 float3 lensScene(float2 uv){
     float3 c=Scene.Sample(S2,uv).rgb;
-    if(B.w<=0)return c;
+    if(P.x>0){
+ uint dw,dh;Scene.GetDimensions(dw,dh);
+ float2 radial=uv*2-1;
+ float edge=smoothstep(.18,1.45,dot(radial,radial));
+ float2 off=float2(1.0/dw,1.0/dh)*(dh/1080.0)*P.x*edge;
+ float2 alt=float2(off.x,-off.y);
+ float3 soft=(Scene.SampleLevel(S2,saturate(uv+off),0).rgb+Scene.SampleLevel(S2,saturate(uv-off),0).rgb+Scene.SampleLevel(S2,saturate(uv+alt),0).rgb+Scene.SampleLevel(S2,saturate(uv-alt),0).rgb)*.25;
+ c=lerp(c,soft,.8*edge);
+ }
+ if(B.w<=0)return c;
     uint w,h;Scene.GetDimensions(w,h);float2 size=float2(w,h);
     float2 r=uv*2-1;
     float fade=saturate(min(min(uv.x,1-uv.x)*w,min(uv.y,1-uv.y)*h)/4);
     float2 shift=r*dot(r,r)*B.w*1.5*h/1080/size*fade;
-    c.r=Scene.Sample(S2,saturate(uv+shift)).r;
-    c.b=Scene.Sample(S2,saturate(uv-shift)).b;
+    c.r+=Scene.Sample(S2,saturate(uv+shift)).r-Scene.Sample(S2,uv).r;
+    c.b+=Scene.Sample(S2,saturate(uv-shift)).b-Scene.Sample(S2,uv).b;
     return c;
 }
 float4 main(float4 u:TEXCOORD0,float2 v:TEXCOORD1,float4 pos:SV_Position):SV_Target{
