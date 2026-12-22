@@ -1,7 +1,7 @@
 name: Build Watch Dogs Enhanced
 on:
   push:
-    branches: [watchdogs-probe, experiment/wd1-adaptive-vmb2]
+    branches: [watchdogs-probe, experiment/wd1-classic-lens]
     paths: ['watchdogs-enhanced/**', '.github/workflows/build-watchdogs-enhanced.yml']
   workflow_dispatch:
 permissions:
@@ -25,7 +25,7 @@ jobs:
           $fxc=Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           if (!$fxc) { throw 'FXC not found' }
           $dir=(Resolve-Path watchdogs-enhanced).Path
-          foreach ($shader in @('Motion','Composite','Bloom','WindyMotion','WindyComposite','WindyBloom')) {
+          foreach ($shader in @('ClassicMotion','ClassicWindyMotion','Motion','Composite','Bloom','WindyMotion','WindyComposite','WindyBloom')) {
             & $fxc.FullName /nologo /T ps_5_0 /E main /Fh "$dir/${shader}Bytecode.h" /Vn "g_$shader" "$dir/$shader.hlsl"
             if ($LASTEXITCODE -ne 0) { throw "$shader compile failed" }
           }
@@ -46,9 +46,9 @@ jobs:
           New-Item -ItemType Directory -Force stage/bin | Out-Null
           Copy-Item watchdogs-enhanced/WatchDogs-Enhanced.addon64,watchdogs-enhanced/WatchDogs-Enhanced.ini stage/bin/
           Copy-Item watchdogs-enhanced/README.md,LICENSE.md stage/
-          Compress-Archive -Path stage/* -DestinationPath WatchDogs-Enhanced-VMB2-experimental.zip
+          Compress-Archive -Path stage/* -DestinationPath WatchDogs-Enhanced-Classic-Lens-018.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: WatchDogs-Enhanced-VMB2-experimental
-          path: WatchDogs-Enhanced-VMB2-experimental.zip
+          name: WatchDogs-Enhanced-Classic-Lens-018
+          path: WatchDogs-Enhanced-Classic-Lens-018.zip
           if-no-files-found: error
