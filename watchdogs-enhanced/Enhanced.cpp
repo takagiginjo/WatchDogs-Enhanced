@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <mutex>
 #include <unordered_map>
+#include <string>
+#include "ClassicMotionBytecode.h"
+#include "ClassicWindyMotionBytecode.h"
 #include "MotionBytecode.h"
 #include "CompositeBytecode.h"
 #include "BloomBytecode.h"
@@ -38,7 +41,7 @@ struct Guard{Guard(){busy=true;}~Guard(){busy=false;}};
 struct State{
  std::unordered_map<uint64_t,uint32_t> hashes;
  std::unordered_map<ra::command_list*,uint32_t> bound;
- ComPtr<ID3D11PixelShader> motion,composite,bloom,wc_motion,wc_composite,wc_bloom;
+ ComPtr<ID3D11PixelShader> classic,classicWC,motion,composite,bloom,wc_motion,wc_composite,wc_bloom;
  bool wc_ready=false;uint64_t wc_seen=0;
  ComPtr<ID3D11Buffer> settings;
  ComPtr<ID3D11Texture2D> full;
@@ -51,6 +54,7 @@ struct State{
  bool ready=false;
 };
 std::unordered_map<ra::device*,State> states;
+float lensRadius=0;bool adaptive=false;unsigned prepFailures=0;
 bool enabled=true,grade=false,legacy_guards=true;
 int mb_quality=0;
 float shutter=50,cap=96,mask=0,gradeStrength=65,saturation=100,contrast=0,temp=0,bloomIntensity=100,bloomSpread=100,bloomSoftness=0,caStrength=0;
@@ -64,6 +68,8 @@ float readf(const wchar_t* k,float def,float lo,float hi){
 void writef(const wchar_t* k,float v){wchar_t b[64];swprintf_s(b,L"%.3f",v);WritePrivateProfileStringW(L"Enhanced",k,b,ini);}
 void save(){
  WritePrivateProfileStringW(L"Enhanced",L"Enabled",enabled?L"1":L"0",ini);
+ WritePrivateProfileStringW(L"Enhanced",L"AdaptiveV2",adaptive?L"1":L"0",ini);
+ WritePrivateProfileStringW(L"Enhanced",L"Lens100",std::to_wstring(int(lensRadius*100+.5f)).c_str(),ini);
  WritePrivateProfileStringW(L"Enhanced",L"LegacyGuards",legacy_guards?L"1":L"0",ini);
  WritePrivateProfileStringW(L"Enhanced",L"UrbanDecay",grade?L"1":L"0",ini);
  writef(L"MotionBlurQuality",float(mb_quality));writef(L"ShutterSpeed",shutter);writef(L"MaxTravel",cap);writef(L"MaskRejection",mask);
@@ -101,8 +107,10 @@ bool same_resource(ID3D11Resource* a,ID3D11Resource* b){if(a==b)return a!=nullpt
 bool reject(State& s,uint32_t h,unsigned reason,const char* label){++s.skips;if(++s.rejected[reason]==1){char msg[256];sprintf_s(msg,"[Disrupt Enhanced] Rejected PS=%08X: %s",h,label);log(msg);}return false;}
 bool sizeeq(const D3D11_TEXTURE2D_DESC& a,const D3D11_TEXTURE2D_DESC& b){return a.Width==b.Width&&a.Height==b.Height;}
 bool cbsize(ID3D11Buffer* b,UINT n){if(!b)return false;D3D11_BUFFER_DESC d{};b->GetDesc(&d);return d.ByteWidth>=n;}
-bool prepare(State& s,ID3D11Device* d,UINT h){
+bool prepareImpl(State& s,ID3D11Device* d,UINT h){
  if(!s.settings){D3D11_BUFFER_DESC bd{};bd.ByteWidth=48;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;if(FAILED(d->CreateBuffer(&bd,nullptr,s.settings.GetAddressOf())))return false;}
+ if(!adaptive&&h==MOTION)return s.classic.Get()||SUCCEEDED(d->CreatePixelShader(g_ClassicMotion,sizeof(g_ClassicMotion),nullptr,s.classic.GetAddressOf()));
+ if(!adaptive&&h==WC_MOTION)return s.classicWC.Get()||SUCCEEDED(d->CreatePixelShader(g_ClassicWindyMotion,sizeof(g_ClassicWindyMotion),nullptr,s.classicWC.GetAddressOf()));
  if(h==MOTION&&!s.motion&&FAILED(d->CreatePixelShader(g_Motion,sizeof(g_Motion),nullptr,s.motion.GetAddressOf())))return false;
  if(h==COMPOSITE&&!s.composite&&FAILED(d->CreatePixelShader(g_Composite,sizeof(g_Composite),nullptr,s.composite.GetAddressOf())))return false;
  if(h==BLOOM&&!s.bloom&&FAILED(d->CreatePixelShader(g_Bloom,sizeof(g_Bloom),nullptr,s.bloom.GetAddressOf())))return false;
@@ -135,7 +143,7 @@ bool process(ra::command_list* cl,UINT count,UINT instances,UINT first,INT base,
  if(h==BLOOM&&(rtss_mask&4))return false;
  if(h==COMPOSITE&&(!enabled||!s.ready))return false;
  const bool grading=(grade&&gradeStrength>0)||saturation!=100||contrast!=0||temp!=0;
- if(h==BLOOM&&bloomIntensity==100&&bloomSpread==100&&bloomSoftness==0&&caStrength==0&&!grading)return false;
+ if(h==BLOOM&&bloomIntensity==100&&bloomSpread==100&&bloomSoftness==0&&caStrength==0&&lensRadius==0&&!grading)return false;
  auto* ctx=reinterpret_cast<ID3D11DeviceContext*>(cl->get_native());
  if(!ctx||ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
  Guard guard;
@@ -166,7 +174,7 @@ bool process(ra::command_list* cl,UINT count,UINT instances,UINT first,INT base,
   ComPtr<ID3D11BlendState> blend;FLOAT bf[4]{};UINT sm=0;ctx->OMGetBlendState(blend.GetAddressOf(),bf,&sm);
   if(blend){D3D11_BLEND_DESC bd{};blend->GetDesc(&bd);if(bd.RenderTarget[0].BlendEnable||bd.RenderTarget[0].RenderTargetWriteMask!=D3D11_COLOR_WRITE_ENABLE_ALL)return false;}
   if(sm!=0xffffffffu)return false;
-  if(!prepare(s,dev.Get(),raw_hash)||!allocate(s,dev.Get(),d1.Width,d1.Height,rv.Format))return false;
+  if(!prepareImpl(s,dev.Get(),raw_hash)){++prepFailures;return false;} if(!allocate(s,dev.Get(),d1.Width,d1.Height,rv.Format))return false;
  }else if(h==COMPOSITE){
   // Captures show both RGBA16F (format 10) and BGRA8 typeless (90) outputs.
   if(!sizeeq(td,d1)||d0.Width*2!=d1.Width||d0.Height*2!=d1.Height||!bgra(d0.Format)||!bgra(d1.Format)||!cbsize(b0.Get(),688)||
@@ -179,9 +187,9 @@ bool process(ra::command_list* cl,UINT count,UINT instances,UINT first,INT base,
  }else{
   if(!view(sr[2].Get(),r2,d2)||!sizeeq(td,d1)||!sizeeq(td,d2)||d0.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT||d2.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT||td.Format!=DXGI_FORMAT_B8G8R8A8_TYPELESS||!cbsize(b0.Get(),wc?288:240)||!sr[3]||!sr[4]){++s.skips;return false;}
   D3D11_SHADER_RESOURCE_VIEW_DESC lut{};sr[3]->GetDesc(&lut);if(lut.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE3D)return false;
-  if(!prepare(s,dev.Get(),raw_hash))return false;
+  if(!prepareImpl(s,dev.Get(),raw_hash)){++prepFailures;return false;}
  }
- const float params[12]={shutter/100,cap*float(h==MOTION?d1.Height:td.Height)/1080,legacy_guards?mask/100:0.f,float(mb_quality),
+ const float params[12]={h==BLOOM?lensRadius:shutter/100,cap*float(h==MOTION?d1.Height:td.Height)/1080,(h!=MOTION||!adaptive||legacy_guards)?mask/100:0.f,float(mb_quality),
      grade?gradeStrength/100:0,saturation/100,contrast/100,temp/100,bloomIntensity/100,bloomSpread/100,bloomSoftness/100,caStrength/100};
  ctx->UpdateSubresource(s.settings.Get(),0,nullptr,params,0,0);ID3D11Buffer* cb=s.settings.Get();ctx->PSSetConstantBuffers(13,1,&cb);
  if(h==MOTION){
@@ -189,7 +197,7 @@ bool process(ra::command_list* cl,UINT count,UINT instances,UINT first,INT base,
   // Redirect only our private draw. Native half-res pass runs afterward.
   auto fullvp=vp;fullvp.Width=float(d1.Width);fullvp.Height=float(d1.Height);
   ID3D11RenderTargetView* frt=s.full_rt.Get();ctx->OMSetRenderTargets(1,&frt,nullptr);ctx->RSSetViewports(1,&fullvp);
-  ctx->PSSetShader(wc?s.wc_motion.Get():s.motion.Get(),nullptr,0);replay(ctx,count,first,base,indexed);
+  ctx->PSSetShader(adaptive?(wc?s.wc_motion.Get():s.motion.Get()):(wc?s.classicWC.Get():s.classic.Get()),nullptr,0);replay(ctx,count,first,base,indexed);
   ID3D11RenderTargetView* original=rt[0].Get();ctx->OMSetRenderTargets(1,&original,nullptr);ctx->RSSetViewports(1,&vp);
   s.half_id=target;s.source_id=r1;s.ready=true;s.wc_ready=wc;
   if(++s.generated==1)log("[Disrupt Enhanced] First full-render-resolution configurable motion pass");
@@ -220,12 +228,15 @@ void present(reshade::api::effect_runtime* r){
 void overlay(reshade::api::effect_runtime*){
  if(!imgui_function_table_instance())return;
  std::lock_guard lock(mutex);bool changed=false;
- ImGui::TextUnformatted("Watch Dogs Enhanced | Adaptive VMB2 experimental");
+ ImGui::TextUnformatted("Watch Dogs Enhanced | Classic + VMB2 | Lens 0.1.8");
  ImGui::Text("Full blur: %llu | Composites: %llu",ggen,gcomp);
  ImGui::Text("Bloom: %llu | Skips: %llu | %ux%u",gbloom,gskip,gw,gh);
  ImGui::Text("Atmosphere passes: %llu",ggrade);
  changed|=ImGui::Checkbox("Vector Motion Blur",&enabled);
- changed|=ImGui::Checkbox("Legacy native mask rejection",&legacy_guards);
+ changed|=ImGui::Checkbox("Adaptive VMB 2.0 (off = Classic)",&adaptive);
+ changed|=ImGui::SliderFloat("Peripheral defocus",&lensRadius,0,4,"%.2f");
+ ImGui::Text("Preparation failures: %u",prepFailures);
+ if(adaptive) changed|=ImGui::Checkbox("Legacy native mask rejection",&legacy_guards);
  ImGui::TextUnformatted("Off bypasses native mask; adaptive velocity weighting remains.");
  changed|=ImGui::SliderFloat("Shutter speed",&shutter,0,100,"%.0f%%");
  changed|=ImGui::SliderInt("Motion Blur Quality",&mb_quality,0,1,mb_quality?"Quality (16 samples)":"Performance (8 samples)");
@@ -257,6 +268,8 @@ BOOL APIENTRY DllMain(HMODULE m,DWORD reason,LPVOID){
   rtss_mode=std::min(4u,GetPrivateProfileIntW(L"Enhanced",L"RTSSDiagnosticMode",0,ini));
   rtss_mask=GetPrivateProfileIntW(L"Enhanced",L"RTSSPassBypass",0,ini)&7u;
   enabled=GetPrivateProfileIntW(L"Enhanced",L"Enabled",1,ini)!=0;grade=GetPrivateProfileIntW(L"Enhanced",L"UrbanDecay",0,ini)!=0;
+  adaptive=GetPrivateProfileIntW(L"Enhanced",L"AdaptiveV2",0,ini)!=0;
+  lensRadius=readf(L"Lens100",0,0,400)/100.f;
   legacy_guards=GetPrivateProfileIntW(L"Enhanced",L"LegacyGuards",1,ini)!=0;
   mb_quality=readf(L"MotionBlurQuality",0,0,1)>=.5f?1:0;
   shutter=readf(L"ShutterSpeed",50,0,100);cap=readf(L"MaxTravel",96,8,192);mask=readf(L"MaskRejection",0,0,100);
